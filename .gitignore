@@ -1,0 +1,33 @@
+# Executables
+/main
+/a.out
+
+# C++20 modules and precompiled headers
+gcm.cache/
+*.gcm
+*.pcm
+*.pch
+*.gch
+
+# Object files
+*.o
+*.obj
+
+# Libraries
+*.a
+*.so
+*.dylib
+
+# Debug symbols
+*.dSYM/
+
+# Build directories
+build/
+cmake-build-*/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
