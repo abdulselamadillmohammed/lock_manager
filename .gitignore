@@ -1,5 +1,7 @@
 # Executables
 /main
+/fastPathTest
+/fastPathBenchmark
 /a.out
 
 # C++20 modules and precompiled headers
