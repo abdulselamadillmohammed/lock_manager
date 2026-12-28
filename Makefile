@@ -19,8 +19,28 @@ benchmark.o: benchmark.cc lockManager.o
 benchmark-impl.o: benchmark-impl.cc benchmark.o
 	$(CXX) $(FLAGS) -c benchmark-impl.cc
 
+fastPath.o: fastPath.cc
+	$(CXX) $(FLAGS) -c fastPath.cc
+
+fastPath-impl.o: fastPath-impl.cc fastPath.o
+	$(CXX) $(FLAGS) -c fastPath-impl.cc
+
+fastPathTest: fastPathTest.cc fastPath.o fastPath-impl.o
+	$(CXX) $(FLAGS) $^ -o fastPathTest
+
+fastPathBenchmark: fastPathBenchmark.cc fastPath.o fastPath-impl.o
+	$(CXX) $(FLAGS) $^ -o fastPathBenchmark
+
+.PHONY: run test experiment clean
+
 run: main
 	./main
 
+test: fastPathTest
+	./fastPathTest
+
+experiment: fastPathBenchmark
+	./fastPathBenchmark
+
 clean:
-	rm -f *.o main
+	rm -f *.o main fastPathTest fastPathBenchmark
