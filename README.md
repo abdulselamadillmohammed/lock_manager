@@ -9,6 +9,7 @@ Use cases:
 
 STATUS: basic lock manager implemented 
 WORKING ON: fast path locking mechanism 
+    - Issue is that for every lock aquisition, you need to obtain an exclusive lock on the mutex of the lock manager which increases waits as number of transactions increases. 
 
 This project is a mini lock manager.
 
