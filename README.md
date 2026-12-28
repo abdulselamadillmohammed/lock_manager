@@ -13,6 +13,15 @@ WORKING ON: fast path locking mechanism
 
 This project is a mini lock manager.
 
+
+![Fast Path](assets/fast-path.png)
+Figure 1: Justification for fast path locking due to forced collapse on exclusive lock on a mutex (ie, shared lock has a prerequisite on an exclusive lock). 
+
+![Lock Matrix](assets/lock-matrix.png)
+Figure 2: Lock Matrix illustrating granting permission to requested lock based on existing lock
+
+source: https://www.postgresql.org/docs/current/explicit-locking.html
+
 --- 
 ![Lock Manager](assets/lock-manager.png)
-4 bit clock diagram implemented with JK flip flops in master-slave configureation to illustrate OS time quantum based blocks and forced context switching with scheduler (Deprecated)
+Figure 3: 4 bit clock diagram implemented with JK flip flops in master-slave configureation to illustrate OS time quantum based blocks and forced context switching with scheduler (Deprecated)
