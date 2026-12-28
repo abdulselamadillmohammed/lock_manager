@@ -13,6 +13,9 @@ export class Benchmark {
     private:
         LockManager manager;
 
+        /*
+            new version of connection
+        */
         void connection(int transactionId, int iterations);
     public:
         void run(int numThreads, int iterations);

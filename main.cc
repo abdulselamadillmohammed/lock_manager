@@ -18,6 +18,7 @@ import benchmark;
 //     std::mutex mutex;
 // };
 
+// NOTE: deprecated
 void readConnection(LockManager& manager, int tableId, int transactionId) {
     manager.acquire(transactionId, tableId, LockMode::Shared); // aquire shared lock
 
@@ -30,6 +31,7 @@ void readConnection(LockManager& manager, int tableId, int transactionId) {
     manager.release(transactionId, tableId);
 }
 
+// NOTE: deprecated
 void writeConnection(LockManager& manager, int tableId, int transactionId) {
     manager.acquire(transactionId, tableId, LockMode::Exclusive);
 
@@ -58,8 +60,10 @@ int main(int argc, char** argv) {
     // t3.join();
 
 
+    // benchmark object
     Benchmark benchmark;
 
+    // benchmark.run(Threads, NumIterations);
     benchmark.run(1, 100000);
     benchmark.run(2, 100000);
     benchmark.run(4, 100000);
