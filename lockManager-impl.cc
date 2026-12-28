@@ -1,10 +1,32 @@
 module lockManager;
 
-
-import <iostream>;
-import <shared_mutex>;
 import <mutex>;
+import <condition_variable>;
+import <stdexcept>;
 
+
+bool LockManager::isCompatible(
+    const LockEntry& entry,
+    LockMode mode
+) const {
+    if (entry.holders.empty()) {
+        return true;
+    }
+
+    if (mode == LockMode::Exclusive) {
+        return false;
+    }
+
+    for (const auto& [transactionId, heldMode] : entry.holders) {
+        if (heldMode == LockMode::Exclusive) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/*
 void LockManager::registerTable(int tableId) {
     auto [iterator, inserted] = lockTable.try_emplace(tableId);
 
@@ -22,3 +44,4 @@ std::unique_lock<std::shared_mutex>
 LockManager::acquireExclusive(int tableId) {
     return std::unique_lock(lockTable.at(tableId));
 }
+*/
