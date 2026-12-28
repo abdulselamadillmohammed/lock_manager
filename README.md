@@ -1,9 +1,14 @@
 # lock_manager
 
 
-Lock managers are an optimization to allow for concurrent operations.
+Lock managers are an optimization that increase the performance of concurrent operations.
+Use cases: 
 1. Avoid attaching a mutex on every object (or table) needed to be managed
 2. Avoidance of deadlocks (if Task (process or thread) requires a lock on more than 1 object, multiple tasks can begin to compete and create cycles)
+
+
+STATUS: basic lock manager implemented 
+WORKING ON: fast path locking mechanism 
 
 This project is a mini lock manager.
 
