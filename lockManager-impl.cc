@@ -26,6 +26,34 @@ bool LockManager::isCompatible(
     return true;
 }
 
+void LockManager::acquire(int transactionId, int tableId, LockMode mode) {
+    std::unique_lock lock(mutex);
+
+    LockEntry& entry = lockTable[tableId];
+
+    if (entry.holders.contains(transactionId)) {
+        throw std::logic_error("Transaction already holds lock");
+    }
+
+    entry.cv.wait(lock, [&]() {
+        return isCompatible(entry, mode);
+    });
+
+    entry.holders.emplace(transactionId, mode);
+}
+
+void LockManager::release(int transactionId, int tableId) {
+    std::unique_lock lock(mutex);
+
+    LockEntry& entry = lockTable.at(tableId);
+
+    if (entry.holders.erase(transactionId) == 0) {
+        throw std::logic_error("Transaction does not hold lock");
+    }
+
+    entry.cv.notify_all();
+}
+
 /*
 void LockManager::registerTable(int tableId) {
     auto [iterator, inserted] = lockTable.try_emplace(tableId);

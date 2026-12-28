@@ -32,22 +32,30 @@ void connection(Record& record, int id) {
 }
 */
 
-void readConnection(LockManager& manager, int tableId, int connectionId) {
-    std::shared_lock<std::shared_mutex> lock = manager.acquireShared(tableId); // since we want to prevent writes
-   
-    std::osyncstream(std::cout) << "Connection: " << connectionId << " acquired shared lock\n";
-    
-    std::this_thread::sleep_for(std::chrono::seconds(3));
-}
 
-void writeConnection(LockManager& manager, int tableId, int connectionId) {
-    std::unique_lock<std::shared_mutex> lock = manager.acquireExclusive(tableId); 
+void readConnection(LockManager& manager, int tableId, int transactionId) {
+    manager.acquire(transactionId, tableId, LockMode::Shared);
 
-    std::osyncstream(std::cout) << "Connection: " << connectionId << " acquired unique lock" << std::endl;
+    std::osyncstream(std::cout)
+        << "Transaction " << transactionId
+        << " acquired shared lock" << std::endl;
 
     std::this_thread::sleep_for(std::chrono::seconds(3));
+
+    manager.release(transactionId, tableId);
 }
 
+void writeConnection(LockManager& manager, int tableId, int transactionId) {
+    manager.acquire(transactionId, tableId, LockMode::Exclusive);
+
+    std::osyncstream(std::cout)
+        << "Transaction " << transactionId
+        << " acquired exclusive lock" << std::endl;
+
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+
+    manager.release(transactionId, tableId);
+}
 
 int main(int argc, char** argv) {
     
@@ -56,8 +64,6 @@ int main(int argc, char** argv) {
     Table<int> customers{1}; // TODO: implement auto indexing during factory as inline static
     Table<int> products{2};
 
-    manager.registerTable(customers.getId());
-    manager.registerTable(products.getId());
 
     // std::thread t1(readConnection, std::ref(manager), customers.getId(), 1);
     // std::thread t2(readConnection, std::ref(manager), customers.getId(), 2);
@@ -69,11 +75,21 @@ int main(int argc, char** argv) {
     // std::thread t1(readConnection, std::ref(manager), customers.getId(), 1);
     // std::thread t2(writeConnection, std::ref(manager), customers.getId(), 2);
     
-    std::thread t1(writeConnection, std::ref(manager), customers.getId(), 1);
-    std::thread t2(writeConnection, std::ref(manager), products.getId(), 2);
+    //std::thread t1(writeConnection, std::ref(manager), customers.getId(), 1);
+    //std::thread t2(writeConnection, std::ref(manager), products.getId(), 2);
+    
+    /*
+    std::thread t1(readConnection, std::ref(manager), customers.getId(), 1);
+    std::thread t2(writeConnection, std::ref(manager), customers.getId(), 2);
+    */
+
+    std::thread t1(readConnection, std::ref(manager), customers.getId(), 1);
+    std::thread t2(readConnection, std::ref(manager), customers.getId(), 2);
+    std::thread t3(writeConnection, std::ref(manager), customers.getId(), 3);
+
     t1.join();
     t2.join();
-
+    t3.join();
 
     return 0;
 }
