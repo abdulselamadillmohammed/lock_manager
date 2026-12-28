@@ -5,7 +5,8 @@ Lock managers are an optimization to allow for concurrent operations.
 1. Avoid attaching a mutex on every object (or table) needed to be managed
 2. Avoidance of deadlocks (if Task (process or thread) requires a lock on more than 1 object, multiple tasks can begin to compete and create cycles)
 
-This is a mini lock manager.
+This project is a mini lock manager.
 
+--- 
 ![Lock Manager](assets/lock-manager.png)
 4 bit clock diagram implemented with JK flip flops in master-slave configureation to illustrate OS time quantum based blocks and forced context switching with scheduler (Deprecated)
