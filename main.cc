@@ -10,7 +10,7 @@ import <syncstream>;
 import lockManager;
 import table;
 
-struct Record {
+struct Record { // deprecated
     std::string name = "bob";
     int value = 0;
     std::mutex mutex;
@@ -32,11 +32,11 @@ void connection(Record& record, int id) {
 }
 */
 
-
+// for threads
 void readConnection(LockManager& manager, int tableId, int transactionId) {
-    manager.acquire(transactionId, tableId, LockMode::Shared);
+    manager.acquire(transactionId, tableId, LockMode::Shared); // aquire shared lock
 
-    std::osyncstream(std::cout)
+    std::osyncstream(std::cout) // deals with syncronization of file descriptor 2
         << "Transaction " << transactionId
         << " acquired shared lock" << std::endl;
 

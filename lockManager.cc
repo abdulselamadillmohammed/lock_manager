@@ -10,7 +10,7 @@ export enum class LockMode {
     Exclusive
 };
 
-struct LockEntry {
+struct LockEntry { // Lock entry associated with the table to tell you the lock on a table
     std::unordered_map<int, LockMode> holders;
     std::condition_variable cv;
 };
@@ -20,6 +20,7 @@ export class LockManager {
 
         std::mutex mutex;
         std::unordered_map<int, LockEntry> lockTable;
+        // usecase: manager.acquire(1, 42, LockMode::Shared);
 
         // std::unordered_map<int, std::shared_mutex> lockTable;
         

@@ -5,19 +5,18 @@ import <condition_variable>;
 import <stdexcept>;
 
 
-bool LockManager::isCompatible(
-    const LockEntry& entry,
-    LockMode mode
-) const {
+bool LockManager::isCompatible(const LockEntry& entry, LockMode mode) const {
     if (entry.holders.empty()) {
         return true;
     }
 
-    if (mode == LockMode::Exclusive) {
+    if (mode == LockMode::Exclusive) { // can't acquire lock while thread needs atomic
         return false;
     }
-
+    
+    // for all the transcations which have a request for a lock
     for (const auto& [transactionId, heldMode] : entry.holders) {
+
         if (heldMode == LockMode::Exclusive) {
             return false;
         }
@@ -27,11 +26,11 @@ bool LockManager::isCompatible(
 }
 
 void LockManager::acquire(int transactionId, int tableId, LockMode mode) {
-    std::unique_lock lock(mutex);
+    std::unique_lock<std::mutex> lock{mutex}; // acquire an excluse lock on the lock manager
 
-    LockEntry& entry = lockTable[tableId];
+    LockEntry& entry = lockTable[tableId]; // get the table
 
-    if (entry.holders.contains(transactionId)) {
+    if (entry.holders.contains(transactionId)) { // throw if thread already holds the lock
         throw std::logic_error("Transaction already holds lock");
     }
 
@@ -43,15 +42,15 @@ void LockManager::acquire(int transactionId, int tableId, LockMode mode) {
 }
 
 void LockManager::release(int transactionId, int tableId) {
-    std::unique_lock lock(mutex);
+    std::unique_lock<std::mutex> lock{mutex};
 
     LockEntry& entry = lockTable.at(tableId);
 
-    if (entry.holders.erase(transactionId) == 0) {
+    if (entry.holders.erase(transactionId) == 0) { // simultaneous opperation
         throw std::logic_error("Transaction does not hold lock");
     }
-
-    entry.cv.notify_all();
+    // TODO: Deal with thundering heard problem
+    entry.cv.notify_all(); // observer pattern (technically monitor)
 }
 
 /*
