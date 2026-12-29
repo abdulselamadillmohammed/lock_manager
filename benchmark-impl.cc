@@ -32,6 +32,8 @@ void Benchmark::run(int numThreads, int iterations) {
 
         // use emplace instead of push_back since it allows you to not create a wrapper 
         // also gives you a memory optization
+        // (function name, obj, **kwargs)
+        // NOTE: function name = Pointer to member function 
         threads.emplace_back(&Benchmark::connection, this, i, iterations);
     }
 

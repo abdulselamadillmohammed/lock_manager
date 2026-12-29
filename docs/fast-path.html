@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How the fast path works in lock_manager</title>
+<style data-doc-style>
+:root{--ink:#111;--soft:#555;--line:#e3e3e3;--blue:#3b5bfd;--fblue:#e1effe;--fyellow:#fff0c2;--fgold:#ffd45c;--fgreen:#def5e5;--fred:#ffe0e0;--good:#1f9d55;--bad:#d64545}
+*{box-sizing:border-box}
+body{font:18px/1.6 Charter,"Iowan Old Style",Georgia,serif;color:#333;background:#fff;max-width:760px;margin:44px auto;padding:0 20px}
+h1,h2,h3,th,figcaption,.sub{font-family:Inter,-apple-system,"Segoe UI",sans-serif}
+h1{font-size:33px;line-height:1.2;color:var(--ink);margin:0 0 6px}
+.sub{font-size:16px;color:#777;margin:0 0 26px}
+h2{font-size:25px;line-height:1.25;color:var(--ink);margin:38px 0 12px;padding-top:32px;border-top:1px solid var(--line)}
+h3{font-size:19px;color:var(--ink);margin:26px 0 8px}
+p{margin:0 0 16px}b{color:var(--ink)}
+ul,ol{padding-left:26px;margin:0 0 18px}li{margin:7px 0}
+a{color:inherit}
+.note{border-left:4px solid #1683cf;padding:2px 0 2px 18px;margin:20px 0}
+.note p:last-child{margin:0}
+code{font:.82em ui-monospace,Menlo,monospace;background:#f1f1f1;border-radius:4px;padding:2px 5px;overflow-wrap:anywhere}
+pre{font:13.5px/1.5 ui-monospace,Menlo,monospace;background:#f7f7f7;border:1.5px solid var(--ink);border-radius:10px;padding:14px 16px;overflow-x:auto;margin:0 0 18px}
+pre code{font:inherit;background:none;padding:0;overflow-wrap:normal}
+table{border-collapse:collapse;width:100%;font-size:16px;line-height:1.45;margin:0 0 20px}
+th{font-size:14px;text-align:left;color:var(--ink);border-bottom:2px solid var(--ink);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+figure{margin:24px 0}figure svg,figure img{display:block;width:100%;height:auto}
+figure img{border:2px solid var(--ink);border-radius:12px}
+figcaption{text-align:center;font-size:13px;color:#888;margin-top:8px}
+
+/* Diagram parts: draw on a 1000-wide viewBox */
+svg text{font:600 21px Inter,-apple-system,"Segoe UI",sans-serif;fill:var(--ink)}
+svg .frame{fill:#fff;stroke:var(--ink);stroke-width:3}
+svg .panel{fill:none;stroke:var(--ink);stroke-width:2.5;stroke-dasharray:8 6}
+svg .pill{fill:var(--ink)}
+svg .title{font-size:25px;font-weight:700;fill:#fff;text-anchor:middle}
+svg .ptitle{font-size:20px;font-weight:700;fill:#fff;text-anchor:middle}
+svg .box,svg .blue,svg .yellow,svg .gold,svg .green,svg .red{stroke:var(--ink);stroke-width:2.5}
+svg .box{fill:#fff}svg .blue{fill:var(--fblue)}svg .yellow{fill:var(--fyellow)}svg .gold{fill:var(--fgold)}svg .green{fill:var(--fgreen)}svg .red{fill:var(--fred)}
+svg .chip{fill:#fff;stroke:var(--blue);stroke-width:2.5}
+svg .step{fill:var(--blue);stroke:var(--ink);stroke-width:2}
+svg .stepn{font-size:18px;font-weight:700;fill:#fff;text-anchor:middle}
+svg .x{fill:var(--bad);stroke:var(--ink);stroke-width:2}
+svg .xm{stroke:#fff;stroke-width:3.5;stroke-linecap:round}
+svg .arrow{fill:none;stroke:var(--ink);stroke-width:2.5;marker-end:url(#arrow)}
+svg .limit{stroke:var(--bad);stroke-width:2.5;stroke-dasharray:7 6}
+svg .mid{text-anchor:middle}svg .end{text-anchor:end}
+svg .small{font-size:18px;font-weight:500;fill:var(--soft)}
+svg .good{fill:var(--good)}svg .bad{fill:var(--bad)}
+.person circle{fill:#8ec5ff;stroke:var(--ink);stroke-width:2.5}
+.person path{fill:var(--blue);stroke:var(--ink);stroke-width:2}
+.person .head{fill:#fff;stroke-width:2}
+
+@page{margin:15mm}
+@media print{
+body{margin:0;padding:0;max-width:none;font-size:12.5px;line-height:1.45}li{margin:4px 0}p,ul,ol{margin-bottom:10px}
+h1{font-size:24px}.sub{font-size:12px;margin-bottom:16px}
+h2{font-size:18px;margin:16px 0 8px;padding-top:14px}h3{font-size:14px}
+table{font-size:11.5px}th{font-size:11px}pre{font-size:10px;white-space:pre-wrap}
+figure{margin:14px auto;max-width:500px}figcaption{font-size:10px}
+h2,h3,p:has(+figure),p:has(+table),p:has(+pre),p:has(+ul){break-after:avoid}
+figure,table,tr,pre,.note,li{break-inside:avoid}}
+</style>
+</head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#111"/></marker>
+<g id="person" class="person"><circle r="34"/><path d="M-17 20a17 17 0 0 1 34 0z"/><circle class="head" cy="-9" r="10"/></g>
+</defs></svg>
+
+<h1>How the fast path works in lock_manager</h1>
+<p class="sub">Each transaction records its own shared locks, so it can skip the shared mutex · December 29, 2026</p>
+<p>In <code>LockManager</code>, every lock waits for the same mutex, even shared locks that don't conflict. A <code>FastPath</code> object is a small store of table ids that belongs to one transaction. If a shared lock fits there, the transaction never needs that mutex.</p>
+<figure>
+<svg viewBox="0 0 1000 390" role="img" aria-label="A transaction tries its fast path first and falls back to the lock manager when the group is full">
+<rect class="frame" x="2" y="2" width="996" height="386" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">Try the FastPath object first</text>
+<rect class="blue" x="40" y="180" width="190" height="84" rx="10"/><text class="mid" x="135" y="218">Transaction</text><text class="small mid" x="135" y="244">wants table 42</text>
+<path class="arrow" d="M232 222H325"/>
+<rect class="yellow" x="330" y="180" width="220" height="84" rx="10"/><text class="mid" x="440" y="218">Fast path</text><text class="small mid" x="440" y="244">its own 128 slots</text>
+<path class="arrow" d="M552 205H725"/>
+<text class="small mid" x="638" y="193">has room</text>
+<rect class="green" x="730" y="163" width="230" height="84" rx="10"/><text class="mid" x="845" y="201">Done</text><text class="small mid" x="845" y="227">no shared mutex</text>
+<path class="arrow" d="M440 266V318H725"/>
+<text class="small mid" x="590" y="306">group is full</text>
+<rect class="red" x="730" y="276" width="230" height="84" rx="10"/><text class="mid" x="845" y="314">Lock manager</text><text class="small mid" x="845" y="340">one shared mutex</text>
+
+</svg>
+<figcaption>Most locks should never touch the shared mutex.</figcaption>
+</figure>
+
+<div class="note"><p><b>Where the code is today.</b> <code>FastPath</code> works by itself, with its own test and benchmark. <code>LockManager</code> doesn't call it yet, so the red route above is the plan and not something the code does.</p></div>
+
+<h3>Terms used here</h3>
+<table>
+<tr><th>Term</th><th>What it is</th></tr>
+<tr><td><code>LockManager</code></td><td>Your class that stores all locks in one map, protected by one mutex</td></tr>
+<tr><td><code>FastPath</code></td><td>Your class that stores the shared locks of one transaction</td></tr>
+<tr><td><code>Group</code></td><td>A struct inside <code>FastPath</code>: one array of 16 table ids and one counter</td></tr>
+<tr><td>Slot</td><td>One position in that array. It holds one table id</td></tr>
+<tr><td><code>occupied</code></td><td>The counter: how many of the group's 16 slots are in use</td></tr>
+<tr><td>Overflow</td><td>The group is full, so <code>acquire</code> returns <code>false</code></td></tr>
+</table>
+
+<h2>1. The problem. Sharing still means waiting</h2>
+<p>Two shared locks on a table are compatible, so neither should wait. But <code>LockManager::acquire</code> has to lock its mutex before it can even check that.</p>
+<figure>
+<svg viewBox="0 0 1000 380" role="img" aria-label="Four transactions queue at one mutex before the lock table">
+<rect class="frame" x="2" y="2" width="996" height="376" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">Four shared locks, one mutex</text>
+<rect class="blue" x="40" y="92" width="220" height="50" rx="10"/><text class="mid" x="150" y="124">Transaction 1</text>
+<path class="arrow" d="M262 117L415 190"/>
+<rect class="blue" x="40" y="158" width="220" height="50" rx="10"/><text class="mid" x="150" y="190">Transaction 2</text>
+<path class="arrow" d="M262 183L415 200"/>
+<rect class="blue" x="40" y="224" width="220" height="50" rx="10"/><text class="mid" x="150" y="256">Transaction 3</text>
+<path class="arrow" d="M262 249L415 210"/>
+<rect class="blue" x="40" y="290" width="220" height="50" rx="10"/><text class="mid" x="150" y="322">Transaction 4</text>
+<path class="arrow" d="M262 315L415 220"/>
+<rect class="red" x="420" y="160" width="200" height="90" rx="10"/><text class="mid" x="520" y="201">One mutex</text><text class="small mid" x="520" y="227">one at a time</text>
+<path class="arrow" d="M622 205H735"/>
+<rect class="box" x="740" y="160" width="220" height="90" rx="10"/><text class="mid" x="850" y="201">Lock table</text><text class="small mid" x="850" y="227">who holds what</text>
+
+</svg>
+<figcaption>Compatible locks still wait for the same mutex.</figcaption>
+</figure>
+
+<ul>
+<li><b>Different tables don't help.</b> A lock on table 1 and a lock on table 2 use the same mutex.</li>
+<li><b>Release waits too.</b> It takes the same mutex, so every lock needs the mutex twice.</li>
+<li><b>More threads make it worse.</b> The work under the mutex is short, but only one thread can do it at a time.</li>
+</ul>
+
+<h2>2. The idea. Store shared locks per transaction</h2>
+<p>Shared locks don't conflict with each other. So when nobody wants an exclusive lock, a transaction can record "I hold table 42" in memory that only it uses.</p>
+<figure>
+<svg viewBox="0 0 1000 335" role="img" aria-label="Three transactions each write to their own fast path">
+<rect class="frame" x="2" y="2" width="996" height="331" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">One FastPath object each</text>
+<rect class="blue" x="50" y="95" width="270" height="56" rx="10"/><text class="mid" x="185" y="130">Transaction 1</text>
+<path class="arrow" d="M185 153V192"/>
+<rect class="yellow" x="50" y="197" width="270" height="70" rx="10"/><text class="mid" x="185" y="228">Own FastPath</text><text class="small mid" x="185" y="254">tables 42, 7</text>
+<rect class="blue" x="365" y="95" width="270" height="56" rx="10"/><text class="mid" x="500" y="130">Transaction 2</text>
+<path class="arrow" d="M500 153V192"/>
+<rect class="yellow" x="365" y="197" width="270" height="70" rx="10"/><text class="mid" x="500" y="228">Own FastPath</text><text class="small mid" x="500" y="254">table 42</text>
+<rect class="blue" x="680" y="95" width="270" height="56" rx="10"/><text class="mid" x="815" y="130">Transaction 3</text>
+<path class="arrow" d="M815 153V192"/>
+<rect class="yellow" x="680" y="197" width="270" height="70" rx="10"/><text class="mid" x="815" y="228">Own FastPath</text><text class="small mid" x="815" y="254">tables 9, 42</text>
+<text class="good mid" x="500" y="310">All three hold a shared lock on table 42, and none of them waited</text>
+
+</svg>
+<figcaption>Nothing is shared, so nothing waits.</figcaption>
+</figure>
+
+<ul>
+<li><b>No mutex in the class.</b> <code>FastPath</code> has no mutex and no atomics. That is what makes it cheap, and it's safe only while one thread uses each object.</li>
+<li><b>One per transaction.</b> The benchmark creates a new <code>FastPath</code> for every simulated transaction. PostgreSQL keeps one set of slots per connection and reuses it, which works because a connection runs one transaction at a time.</li>
+<li><b>Shared locks only.</b> A slot stores a table id and nothing else. There is no lock mode, so "it's in here" has to mean "shared".</li>
+</ul>
+
+<h2>3. The layout. 8 groups of 16 slots</h2>
+<p>A <code>FastPath</code> object has 128 slots, split into 8 groups of 16. A table id can only be stored in one of those groups.</p>
+<figure>
+<svg viewBox="0 0 1000 462" role="img" aria-label="Grid of eight groups with sixteen slots each">
+<rect class="frame" x="2" y="2" width="996" height="458" rx="16"/>
+<rect class="pill" x="260" y="20" width="480" height="48" rx="24"/><text class="title" x="500" y="53">8 groups × 16 slots = 128</text>
+<text class="small end" x="150" y="116">Group 0</text>
+<rect class="gold" x="170" y="92" width="38" height="32" rx="5"/><rect class="gold" x="216" y="92" width="38" height="32" rx="5"/><rect class="gold" x="262" y="92" width="38" height="32" rx="5"/><rect class="box" x="308" y="92" width="38" height="32" rx="5"/><rect class="box" x="354" y="92" width="38" height="32" rx="5"/><rect class="box" x="400" y="92" width="38" height="32" rx="5"/><rect class="box" x="446" y="92" width="38" height="32" rx="5"/><rect class="box" x="492" y="92" width="38" height="32" rx="5"/><rect class="box" x="538" y="92" width="38" height="32" rx="5"/><rect class="box" x="584" y="92" width="38" height="32" rx="5"/><rect class="box" x="630" y="92" width="38" height="32" rx="5"/><rect class="box" x="676" y="92" width="38" height="32" rx="5"/><rect class="box" x="722" y="92" width="38" height="32" rx="5"/><rect class="box" x="768" y="92" width="38" height="32" rx="5"/><rect class="box" x="814" y="92" width="38" height="32" rx="5"/><rect class="box" x="860" y="92" width="38" height="32" rx="5"/><text class="small" x="918" y="116">3</text>
+<text class="small end" x="150" y="156">Group 1</text>
+<rect class="gold" x="170" y="132" width="38" height="32" rx="5"/><rect class="box" x="216" y="132" width="38" height="32" rx="5"/><rect class="box" x="262" y="132" width="38" height="32" rx="5"/><rect class="box" x="308" y="132" width="38" height="32" rx="5"/><rect class="box" x="354" y="132" width="38" height="32" rx="5"/><rect class="box" x="400" y="132" width="38" height="32" rx="5"/><rect class="box" x="446" y="132" width="38" height="32" rx="5"/><rect class="box" x="492" y="132" width="38" height="32" rx="5"/><rect class="box" x="538" y="132" width="38" height="32" rx="5"/><rect class="box" x="584" y="132" width="38" height="32" rx="5"/><rect class="box" x="630" y="132" width="38" height="32" rx="5"/><rect class="box" x="676" y="132" width="38" height="32" rx="5"/><rect class="box" x="722" y="132" width="38" height="32" rx="5"/><rect class="box" x="768" y="132" width="38" height="32" rx="5"/><rect class="box" x="814" y="132" width="38" height="32" rx="5"/><rect class="box" x="860" y="132" width="38" height="32" rx="5"/><text class="small" x="918" y="156">1</text>
+<text class="small end" x="150" y="196">Group 2</text>
+<rect class="gold" x="170" y="172" width="38" height="32" rx="5"/><rect class="gold" x="216" y="172" width="38" height="32" rx="5"/><rect class="box" x="262" y="172" width="38" height="32" rx="5"/><rect class="box" x="308" y="172" width="38" height="32" rx="5"/><rect class="box" x="354" y="172" width="38" height="32" rx="5"/><rect class="box" x="400" y="172" width="38" height="32" rx="5"/><rect class="box" x="446" y="172" width="38" height="32" rx="5"/><rect class="box" x="492" y="172" width="38" height="32" rx="5"/><rect class="box" x="538" y="172" width="38" height="32" rx="5"/><rect class="box" x="584" y="172" width="38" height="32" rx="5"/><rect class="box" x="630" y="172" width="38" height="32" rx="5"/><rect class="box" x="676" y="172" width="38" height="32" rx="5"/><rect class="box" x="722" y="172" width="38" height="32" rx="5"/><rect class="box" x="768" y="172" width="38" height="32" rx="5"/><rect class="box" x="814" y="172" width="38" height="32" rx="5"/><rect class="box" x="860" y="172" width="38" height="32" rx="5"/><text class="small" x="918" y="196">2</text>
+<text class="small end" x="150" y="236">Group 3</text>
+<rect class="box" x="170" y="212" width="38" height="32" rx="5"/><rect class="box" x="216" y="212" width="38" height="32" rx="5"/><rect class="box" x="262" y="212" width="38" height="32" rx="5"/><rect class="box" x="308" y="212" width="38" height="32" rx="5"/><rect class="box" x="354" y="212" width="38" height="32" rx="5"/><rect class="box" x="400" y="212" width="38" height="32" rx="5"/><rect class="box" x="446" y="212" width="38" height="32" rx="5"/><rect class="box" x="492" y="212" width="38" height="32" rx="5"/><rect class="box" x="538" y="212" width="38" height="32" rx="5"/><rect class="box" x="584" y="212" width="38" height="32" rx="5"/><rect class="box" x="630" y="212" width="38" height="32" rx="5"/><rect class="box" x="676" y="212" width="38" height="32" rx="5"/><rect class="box" x="722" y="212" width="38" height="32" rx="5"/><rect class="box" x="768" y="212" width="38" height="32" rx="5"/><rect class="box" x="814" y="212" width="38" height="32" rx="5"/><rect class="box" x="860" y="212" width="38" height="32" rx="5"/><text class="small" x="918" y="236">0</text>
+<text class="small end" x="150" y="276">Group 4</text>
+<rect class="gold" x="170" y="252" width="38" height="32" rx="5"/><rect class="gold" x="216" y="252" width="38" height="32" rx="5"/><rect class="gold" x="262" y="252" width="38" height="32" rx="5"/><rect class="gold" x="308" y="252" width="38" height="32" rx="5"/><rect class="gold" x="354" y="252" width="38" height="32" rx="5"/><rect class="box" x="400" y="252" width="38" height="32" rx="5"/><rect class="box" x="446" y="252" width="38" height="32" rx="5"/><rect class="box" x="492" y="252" width="38" height="32" rx="5"/><rect class="box" x="538" y="252" width="38" height="32" rx="5"/><rect class="box" x="584" y="252" width="38" height="32" rx="5"/><rect class="box" x="630" y="252" width="38" height="32" rx="5"/><rect class="box" x="676" y="252" width="38" height="32" rx="5"/><rect class="box" x="722" y="252" width="38" height="32" rx="5"/><rect class="box" x="768" y="252" width="38" height="32" rx="5"/><rect class="box" x="814" y="252" width="38" height="32" rx="5"/><rect class="box" x="860" y="252" width="38" height="32" rx="5"/><text class="small" x="918" y="276">5</text>
+<text class="small end" x="150" y="316">Group 5</text>
+<rect class="gold" x="170" y="292" width="38" height="32" rx="5"/><rect class="box" x="216" y="292" width="38" height="32" rx="5"/><rect class="box" x="262" y="292" width="38" height="32" rx="5"/><rect class="box" x="308" y="292" width="38" height="32" rx="5"/><rect class="box" x="354" y="292" width="38" height="32" rx="5"/><rect class="box" x="400" y="292" width="38" height="32" rx="5"/><rect class="box" x="446" y="292" width="38" height="32" rx="5"/><rect class="box" x="492" y="292" width="38" height="32" rx="5"/><rect class="box" x="538" y="292" width="38" height="32" rx="5"/><rect class="box" x="584" y="292" width="38" height="32" rx="5"/><rect class="box" x="630" y="292" width="38" height="32" rx="5"/><rect class="box" x="676" y="292" width="38" height="32" rx="5"/><rect class="box" x="722" y="292" width="38" height="32" rx="5"/><rect class="box" x="768" y="292" width="38" height="32" rx="5"/><rect class="box" x="814" y="292" width="38" height="32" rx="5"/><rect class="box" x="860" y="292" width="38" height="32" rx="5"/><text class="small" x="918" y="316">1</text>
+<text class="small end" x="150" y="356">Group 6</text>
+<rect class="gold" x="170" y="332" width="38" height="32" rx="5"/><rect class="gold" x="216" y="332" width="38" height="32" rx="5"/><rect class="gold" x="262" y="332" width="38" height="32" rx="5"/><rect class="gold" x="308" y="332" width="38" height="32" rx="5"/><rect class="box" x="354" y="332" width="38" height="32" rx="5"/><rect class="box" x="400" y="332" width="38" height="32" rx="5"/><rect class="box" x="446" y="332" width="38" height="32" rx="5"/><rect class="box" x="492" y="332" width="38" height="32" rx="5"/><rect class="box" x="538" y="332" width="38" height="32" rx="5"/><rect class="box" x="584" y="332" width="38" height="32" rx="5"/><rect class="box" x="630" y="332" width="38" height="32" rx="5"/><rect class="box" x="676" y="332" width="38" height="32" rx="5"/><rect class="box" x="722" y="332" width="38" height="32" rx="5"/><rect class="box" x="768" y="332" width="38" height="32" rx="5"/><rect class="box" x="814" y="332" width="38" height="32" rx="5"/><rect class="box" x="860" y="332" width="38" height="32" rx="5"/><text class="small" x="918" y="356">4</text>
+<text class="small end" x="150" y="396">Group 7</text>
+<rect class="gold" x="170" y="372" width="38" height="32" rx="5"/><rect class="gold" x="216" y="372" width="38" height="32" rx="5"/><rect class="box" x="262" y="372" width="38" height="32" rx="5"/><rect class="box" x="308" y="372" width="38" height="32" rx="5"/><rect class="box" x="354" y="372" width="38" height="32" rx="5"/><rect class="box" x="400" y="372" width="38" height="32" rx="5"/><rect class="box" x="446" y="372" width="38" height="32" rx="5"/><rect class="box" x="492" y="372" width="38" height="32" rx="5"/><rect class="box" x="538" y="372" width="38" height="32" rx="5"/><rect class="box" x="584" y="372" width="38" height="32" rx="5"/><rect class="box" x="630" y="372" width="38" height="32" rx="5"/><rect class="box" x="676" y="372" width="38" height="32" rx="5"/><rect class="box" x="722" y="372" width="38" height="32" rx="5"/><rect class="box" x="768" y="372" width="38" height="32" rx="5"/><rect class="box" x="814" y="372" width="38" height="32" rx="5"/><rect class="box" x="860" y="372" width="38" height="32" rx="5"/><text class="small" x="918" y="396">2</text>
+<text class="small" x="170" y="440">Gold = slot in use</text>
+<text class="small end" x="945" y="440">occupied</text>
+
+</svg>
+<figcaption>Used slots always sit together on the left.</figcaption>
+</figure>
+
+<pre><code>struct Group {
+    std::array&lt;std::uint32_t, slotsPerGroup&gt; slots{};  // 16 table ids
+    int occupied = 0;                                  // how many are in use
+};
+std::array&lt;Group, numGroups&gt; groups{};                 // 8 groups</code></pre>
+<ul>
+<li><b>Why groups?</b> Finding an id means checking at most 16 slots instead of 128.</li>
+<li><b>Why <code>occupied</code>?</b> Slots <code>0</code> to <code>occupied - 1</code> are in use, and everything after is ignored. No "empty" marker is needed.</li>
+<li><b>Fixed size.</b> It's plain arrays: 8 × (16 × 4 + 4) = 544 bytes, with no memory allocation when you take a lock.</li>
+</ul>
+
+<h2>4. Picking the group. One multiply and a mask</h2>
+<p><code>getGroup</code> turns a table id into a number from 0 to 7.</p>
+<pre><code>return (static_cast&lt;std::uint64_t&gt;(tableId) * 49157) &amp; (numGroups - 1);</code></pre>
+<figure>
+<svg viewBox="0 0 1000 300" role="img" aria-label="42 times 49157 is 2064594, whose last three bits are 2">
+<rect class="frame" x="2" y="2" width="996" height="296" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">Table 42 goes to group 2</text>
+<rect class="blue" x="35" y="115" width="170" height="84" rx="10"/><text class="mid" x="120" y="153">42</text><text class="small mid" x="120" y="179">table id</text>
+<path class="arrow" d="M207 157H275"/>
+<rect class="box" x="280" y="115" width="240" height="84" rx="10"/><text class="mid" x="400" y="153">2,064,594</text><text class="small mid" x="400" y="179">× 49157</text>
+<path class="arrow" d="M522 157H590"/>
+<rect class="box" x="595" y="115" width="170" height="84" rx="10"/><text class="mid" x="680" y="153">2</text><text class="small mid" x="680" y="179">keep last 3 bits</text>
+<path class="arrow" d="M767 157H825"/>
+<rect class="yellow" x="830" y="115" width="135" height="84" rx="10"/><text class="mid" x="897.5" y="164">Group 2</text>
+<text class="good" x="35" y="257">Same id, same group, every time. No searching the other seven.</text>
+
+</svg>
+<figcaption>Multiply, then keep the last three bits.</figcaption>
+</figure>
+
+<ul>
+<li><b><code>&amp; 7</code> means "remainder after dividing by 8".</b> It keeps the last 3 bits. This shortcut only works because 8 is a power of two.</li>
+<li><b>The cast prevents overflow.</b> A 32-bit id times 49157 may not fit in 32 bits, so the math is done in 64.</li>
+<li><b>Neighbors spread out.</b> Ids 0 to 7 go to groups 0, 5, 2, 7, 4, 1, 6, 3, so consecutive ids fill all 8 groups evenly.</li>
+</ul>
+<div class="note"><p><b>The multiply does less than it seems.</b> The last 3 bits of the result depend only on the last 3 bits of the id. So ids that are 8 apart always share a group, and 49157 only changes which group number they get. Plain <code>tableId &amp; 7</code> would overflow exactly as often.</p></div>
+
+<h2>5. Acquire. Look, check, write</h2>
+<p><code>acquire</code> goes to the one group the id belongs to, and ends in one of three ways.</p>
+<figure>
+<svg viewBox="0 0 1000 420" role="img" aria-label="Flow of acquire: duplicate check, full check, then write">
+<rect class="frame" x="2" y="2" width="996" height="416" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">acquire has three endings</text>
+<rect class="blue" x="35" y="120" width="190" height="84" rx="10"/><text class="mid" x="130" y="158">acquire(42)</text><text class="small mid" x="130" y="184">go to group 2</text>
+<path class="arrow" d="M227 162H285"/>
+<rect class="box" x="290" y="120" width="190" height="84" rx="10"/><text class="mid" x="385" y="158">Already here?</text><text class="small mid" x="385" y="184">scan used slots</text>
+<path class="arrow" d="M482 162H540"/>
+<text class="small mid" x="511" y="150">no</text>
+<rect class="box" x="545" y="120" width="170" height="84" rx="10"/><text class="mid" x="630" y="158">Group full?</text><text class="small mid" x="630" y="184">occupied = 16</text>
+<path class="arrow" d="M717 162H775"/>
+<text class="small mid" x="746" y="150">no</text>
+<rect class="green" x="780" y="120" width="185" height="84" rx="10"/><text class="mid" x="872.5" y="158">Write id</text><text class="small mid" x="872.5" y="184">return true</text>
+<path class="arrow" d="M385 206V285"/>
+<text class="small" x="397" y="252">yes</text>
+<rect class="red" x="290" y="290" width="190" height="84" rx="10"/><text class="mid" x="385" y="328">Throw</text><text class="small mid" x="385" y="354">logic_error</text>
+<path class="arrow" d="M630 206V285"/>
+<text class="small" x="642" y="252">yes</text>
+<rect class="yellow" x="545" y="290" width="170" height="84" rx="10"/><text class="mid" x="630" y="328">Overflow</text><text class="small mid" x="630" y="354">return false</text>
+
+</svg>
+<figcaption>Saved, overflowed, or a caller bug.</figcaption>
+</figure>
+
+<pre><code>for (int i = 0; i &lt; group.occupied; i++)
+    if (group.slots[i] == tableId)
+        throw std::logic_error("Lock already acquired");
+
+if (group.occupied == slotsPerGroup) return false;
+
+group.slots[group.occupied] = tableId;   // first free slot
+group.occupied++;
+return true;</code></pre>
+<ul>
+<li><b>Duplicates are checked first.</b> Asking twice for the same table throws even when the group is full, so a caller bug isn't mistaken for a full group.</li>
+<li><b>No search for a free slot.</b> Used slots are packed together, so <code>occupied</code> is already the position of the next free one.</li>
+<li><b><code>false</code> isn't an error.</b> It means "I have no room, use the lock manager". Nothing was saved.</li>
+</ul>
+
+<h2>6. Overflow. One full group is enough</h2>
+<p>An id can't move to another group. So a lock can be turned away while most of the other groups are empty.</p>
+<table>
+<tr><th>Test: 128 locks</th><th>Saved</th><th>Overflow</th><th>Why</th></tr>
+<tr><td>Ids 1, 2, 3 … 128</td><td>128</td><td>0</td><td>Exactly 16 ids land in each group</td></tr>
+<tr><td>Ids 8, 16, 24 … 1024</td><td>16</td><td>112</td><td>All land in group 0; the other 7 stay empty</td></tr>
+</table>
+<ul>
+<li><b>It's a trade.</b> Checking one group keeps every lookup short. The price is some overflow before all 128 slots are used.</li>
+<li><b>The caller must remember.</b> <code>FastPath</code> keeps no record of ids it turned away.</li>
+</ul>
+
+<h2>7. Release. Fill the hole with the last entry</h2>
+<p>Removing an id from the middle would leave a gap. Instead of shifting everything left, <code>release</code> copies the last id into the gap and shrinks the count.</p>
+<figure>
+<svg viewBox="0 0 1000 400" role="img" aria-label="Release copies the last id over the removed one">
+<rect class="frame" x="2" y="2" width="996" height="396" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">The last entry fills the hole</text>
+<text class="" x="45" y="137">Before</text>
+<text class="small" x="45" y="162">occupied = 4</text>
+<rect class="blue" x="290" y="105" width="118" height="58" rx="8"/><text class="mid" x="349" y="142">8</text>
+<rect class="red" x="420" y="105" width="118" height="58" rx="8"/><text class="mid" x="479" y="142">16</text>
+<rect class="blue" x="550" y="105" width="118" height="58" rx="8"/><text class="mid" x="609" y="142">24</text>
+<rect class="gold" x="680" y="105" width="118" height="58" rx="8"/><text class="mid" x="739" y="142">32</text>
+<rect class="box" x="810" y="105" width="118" height="58" rx="8"/><path class="arrow" d="M739 167V205H479V255"/>
+<text class="small mid" x="609" y="196">copy 32 over 16</text>
+<text class="" x="45" y="292">After</text>
+<text class="small" x="45" y="317">occupied = 3</text>
+<rect class="blue" x="290" y="260" width="118" height="58" rx="8"/><text class="mid" x="349" y="297">8</text>
+<rect class="gold" x="420" y="260" width="118" height="58" rx="8"/><text class="mid" x="479" y="297">32</text>
+<rect class="blue" x="550" y="260" width="118" height="58" rx="8"/><text class="mid" x="609" y="297">24</text>
+<rect class="box" x="680" y="260" width="118" height="58" rx="8"/><rect class="box" x="810" y="260" width="118" height="58" rx="8"/><text class="good" x="45" y="368">One copy, however full the group is. Order does not matter.</text>
+
+</svg>
+<figcaption>Releasing table 16 from group 0.</figcaption>
+</figure>
+
+<pre><code>group.occupied--;
+group.slots[i] = group.slots[group.occupied];
+return true;</code></pre>
+<ul>
+<li><b>The old copy stays behind.</b> 32 is still in the fourth slot, but it's past <code>occupied</code>, so nothing reads it. The next <code>acquire</code> overwrites it.</li>
+<li><b>Removing the last id works too.</b> It copies onto itself, and the smaller count drops it.</li>
+<li><b><code>false</code> means "not mine".</b> Either the lock overflowed to the lock manager, or it was never held. The caller has to know which.</li>
+<li><b>The space is reusable at once.</b> In the test, table 136 is refused while group 0 is full. After table 8 is released, 136 gets in.</li>
+</ul>
+
+<h2>8. How often it overflows. Fine up to about 64 locks</h2>
+<p>Real table ids aren't neat sequences. The benchmark gives each of 10,000 pretend transactions random ids and counts how many had at least one lock turned away.</p>
+<figure>
+<svg viewBox="0 0 1000 415" role="img" aria-label="Bar chart of the share of transactions with at least one overflow">
+<rect class="frame" x="2" y="2" width="996" height="411" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">Transactions with any overflow</text>
+<text class="end" x="180" y="122">48 locks</text>
+<rect class="green" x="200" y="95" width="1" height="38" rx="4"/><text class="small" x="215.124" y="121">0.02%</text>
+<text class="end" x="180" y="172">64 locks</text>
+<rect class="green" x="200" y="145" width="9.114" height="38" rx="4"/><text class="small" x="224.114" y="171">1.47%</text>
+<text class="end" x="180" y="222">80 locks</text>
+<rect class="yellow" x="200" y="195" width="90.52" height="38" rx="4"/><text class="small" x="305.52" y="221">14.6%</text>
+<text class="end" x="180" y="272">96 locks</text>
+<rect class="red" x="200" y="245" width="360.592" height="38" rx="4"/><text class="small" x="575.592" y="271">58.16%</text>
+<text class="end" x="180" y="322">112 locks</text>
+<rect class="red" x="200" y="295" width="598.796" height="38" rx="4"/><text class="small" x="813.796" y="321">96.58%</text>
+<text class="end" x="180" y="372">128 locks</text>
+<rect class="red" x="200" y="345" width="620" height="38" rx="4"/><text class="small" x="835.0" y="371">100%</text>
+
+</svg>
+<figcaption>Trouble starts well before all 128 slots are used.</figcaption>
+</figure>
+
+<ul>
+<li><b>Half full is comfortable.</b> At 64 locks, 1.47% of transactions overflow.</li>
+<li><b>Then it climbs fast.</b> At 96 locks, 58% have at least one overflow, though only 1.6% of all locks are turned away.</li>
+<li><b>At 128 it's certain in practice.</b> Every transaction overflowed, by about 12 locks on average.</li>
+</ul>
+<div class="note"><p><b>This measures fit, not speed.</b> The benchmark has one thread and no timer. How much faster the fast path is than the mutex hasn't been measured yet.</p></div>
+
+<h2>9. What's missing. Exclusive locks can't see FastPath</h2>
+<p>A <code>FastPath</code> object is fast because no other transaction reads it. That becomes a problem when another transaction wants an exclusive lock.</p>
+<figure>
+<svg viewBox="0 0 1000 390" role="img" aria-label="An exclusive lock is wrongly granted because the fast path is not visible">
+<rect class="frame" x="2" y="2" width="996" height="386" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">The lock nobody can see</text>
+<rect class="blue" x="40" y="110" width="220" height="84" rx="10"/><text class="mid" x="150" y="148">Transaction 1</text><text class="small mid" x="150" y="174">reads table 42</text>
+<path class="arrow" d="M262 152H375"/>
+<rect class="yellow" x="380" y="110" width="220" height="84" rx="10"/><text class="mid" x="490" y="148">Own FastPath</text><text class="small mid" x="490" y="174">holds 42</text>
+<rect class="blue" x="40" y="240" width="220" height="84" rx="10"/><text class="mid" x="150" y="278">Transaction 2</text><text class="small mid" x="150" y="304">wants 42 exclusive</text>
+<path class="arrow" d="M262 282H375"/>
+<rect class="box" x="380" y="240" width="220" height="84" rx="10"/><text class="mid" x="490" y="278">Lock manager</text><text class="small mid" x="490" y="304">42 looks free</text>
+<path class="arrow" d="M602 282H725"/>
+<rect class="red" x="730" y="240" width="230" height="84" rx="10"/><text class="mid" x="845" y="278">Granted</text><text class="small mid" x="845" y="304">both hold table 42</text>
+<text class="small" x="625" y="158">The lock manager never looks here</text>
+<text class="bad" x="40" y="362">If you wire the two together without a check, this is the bug</text>
+
+</svg>
+<figcaption>An exclusive lock must check every fast path.</figcaption>
+</figure>
+
+<p>PostgreSQL uses the same idea, including the 49157 and the 16-slot groups. Its version 18 source solves this with three extra pieces:</p>
+<ul>
+<li><b>A counter of strong locks.</b> Before taking a strong lock, a connection raises a shared counter for that table. While it's above zero, new locks on that table skip the fast path. There are 1,024 counters, so unrelated tables sometimes share one.</li>
+<li><b>A transfer.</b> The connection then goes through every connection's fast path and moves matching entries into the main lock table, where the conflict is visible.</li>
+<li><b>One lock per connection's slots.</b> The transfer reads other connections' slots, so each set needs its own lock (<code>fpInfoLock</code>). It's cheap because usually only its owner takes it.</li>
+</ul>
+<table>
+<tr><th></th><th>Your FastPath</th><th>PostgreSQL 18</th></tr>
+<tr><td>Groups</td><td>Always 8</td><td>Set at startup from <code>max_locks_per_transaction</code></td></tr>
+<tr><td>Lock modes per slot</td><td>None, shared is implied</td><td>Three weak modes</td></tr>
+<tr><td>Same table again</td><td>Throws</td><td>Can add another mode to the same slot</td></tr>
+<tr><td>Falls back when full</td><td>Returns <code>false</code>; not connected yet</td><td>Uses the main lock table</td></tr>
+<tr><td>Exclusive locks</td><td>Not handled</td><td>Counter, then transfer</td></tr>
+</table>
+<h3>A sensible order to build it</h3>
+<ol>
+<li><b>Connect the two.</b> Give each transaction a <code>FastPath</code>, try it for shared locks, and use <code>LockManager</code> when it returns <code>false</code>.</li>
+<li><b>Remember the route.</b> Record where each lock went. Otherwise a table that overflowed could be locked again in the fast path once space frees up, and be held twice.</li>
+<li><b>Make exclusive locks safe.</b> Add the counter, the transfer and a lock for each <code>FastPath</code>. Steps 1 and 2 aren't safe to use with exclusive locks until this is done.</li>
+<li><b>Then time it.</b> Compare both routes with many threads.</li>
+</ol>
+
+<h2>10. Why groups. Searching and memory</h2>
+<p>Before version 18, PostgreSQL had one array of 16 slots per connection. Tomas Vondra, who wrote the change, compared three ways to make it bigger.</p>
+<table>
+<tr><th>Option</th><th>Result</th></tr>
+<tr><td>One long array</td><td>Searching gets slow; the goal was room for 1,024 or more</td></tr>
+<tr><td>Ordinary hash table</td><td>Slow when nearly full, and reads jump around in memory</td></tr>
+<tr><td><b>Groups of 16 (chosen)</b></td><td>Short searches; when a group is full, the shared lock table takes over</td></tr>
+</table>
+<ul>
+<li><b>It suits the CPU cache.</b> CPUs load memory in blocks, usually 64 bytes. One group's 16 ids × 4 bytes is exactly 64 bytes, read in order.</li>
+<li><b>It can't grow while running.</b> The arrays are in shared memory that is set aside at startup. That rules out the usual fix for a full hash table, which is to make it bigger.</li>
+<li><b>It moved out of <code>PGPROC</code>.</b> That is the fixed-size struct PostgreSQL keeps for each connection. Once the slot count became configurable, the arrays needed their own block of memory.</li>
+</ul>
+<div class="note"><p><b>In your code,</b> a <code>Group</code> is 68 bytes: 64 for <code>slots</code> and 4 for <code>occupied</code>. So it doesn't fit in one 64-byte block. Whether that matters here hasn't been measured.</p></div>
+
+<h2>11. What fills the slots. Every index needs a lock</h2>
+<p>Before version 18, a connection could have 16 fast path locks at the same time. PostgreSQL locks indexes as well as tables, so one small query can pass that.</p>
+<figure>
+<svg viewBox="0 0 1000 250" role="img" aria-label="Twenty three locks, sixteen fit in the fast path and seven overflow">
+<rect class="frame" x="2" y="2" width="996" height="246" rx="16"/>
+<rect class="pill" x="220" y="20" width="560" height="48" rx="24"/><text class="title" x="500" y="53">1 table + 22 indexes = 23 locks</text>
+<rect class="gold" x="45" y="100" width="33" height="46" rx="5"/><text class="small mid" x="61.5" y="130">T</text><rect class="gold" x="84.7" y="100" width="33" height="46" rx="5"/><text class="small mid" x="101.2" y="130">1</text><rect class="gold" x="124.4" y="100" width="33" height="46" rx="5"/><text class="small mid" x="140.9" y="130">2</text><rect class="gold" x="164.1" y="100" width="33" height="46" rx="5"/><text class="small mid" x="180.6" y="130">3</text><rect class="gold" x="203.8" y="100" width="33" height="46" rx="5"/><text class="small mid" x="220.3" y="130">4</text><rect class="gold" x="243.5" y="100" width="33" height="46" rx="5"/><text class="small mid" x="260" y="130">5</text><rect class="gold" x="283.2" y="100" width="33" height="46" rx="5"/><text class="small mid" x="299.7" y="130">6</text><rect class="gold" x="322.9" y="100" width="33" height="46" rx="5"/><text class="small mid" x="339.4" y="130">7</text><rect class="gold" x="362.6" y="100" width="33" height="46" rx="5"/><text class="small mid" x="379.1" y="130">8</text><rect class="gold" x="402.3" y="100" width="33" height="46" rx="5"/><text class="small mid" x="418.8" y="130">9</text><rect class="gold" x="442" y="100" width="33" height="46" rx="5"/><text class="small mid" x="458.5" y="130">10</text><rect class="gold" x="481.7" y="100" width="33" height="46" rx="5"/><text class="small mid" x="498.2" y="130">11</text><rect class="gold" x="521.4" y="100" width="33" height="46" rx="5"/><text class="small mid" x="537.9" y="130">12</text><rect class="gold" x="561.1" y="100" width="33" height="46" rx="5"/><text class="small mid" x="577.6" y="130">13</text><rect class="gold" x="600.8" y="100" width="33" height="46" rx="5"/><text class="small mid" x="617.3" y="130">14</text><rect class="gold" x="640.5" y="100" width="33" height="46" rx="5"/><text class="small mid" x="657" y="130">15</text><rect class="red" x="680.2" y="100" width="33" height="46" rx="5"/><text class="small mid" x="696.7" y="130">16</text><rect class="red" x="719.9" y="100" width="33" height="46" rx="5"/><text class="small mid" x="736.4" y="130">17</text><rect class="red" x="759.6" y="100" width="33" height="46" rx="5"/><text class="small mid" x="776.1" y="130">18</text><rect class="red" x="799.3" y="100" width="33" height="46" rx="5"/><text class="small mid" x="815.8" y="130">19</text><rect class="red" x="839" y="100" width="33" height="46" rx="5"/><text class="small mid" x="855.5" y="130">20</text><rect class="red" x="878.7" y="100" width="33" height="46" rx="5"/><text class="small mid" x="895.2" y="130">21</text><rect class="red" x="918.4" y="100" width="33" height="46" rx="5"/><text class="small mid" x="934.9" y="130">22</text><text class="mid" x="360" y="185">16 on the fast path</text>
+<text class="bad mid" x="815" y="185">7 in the shared table</text>
+<text class="small mid" x="500" y="225">T = the table, 1 to 22 = its indexes</text>
+
+</svg>
+<figcaption>One lookup, and the 16 slots are already full.</figcaption>
+</figure>
+
+<ul>
+<li><b>Why lock an index?</b> To stop it being rebuilt or removed while a query may be using it. <code>REINDEX INDEX</code>, for example, still lets others read the table but needs an exclusive lock on the index.</li>
+<li><b>Why all of them?</b> The planner reads each index's details before choosing one, and it locks an index before opening it.</li>
+<li><b>First come, first served.</b> An index the query never uses can take a slot. Locks are normally held until the transaction ends.</li>
+<li><b>Overflow isn't an error.</b> It hurts when many connections use the shared lock table at once.</li>
+</ul>
+
+<h2>12. Partitions. The same problem, multiplied</h2>
+<p>Each partition is a table with its own copy of every index. Kyle Hailey described a PostgreSQL 13 system with 40 partitions and 22 indexes on each: about 880 locks per query, and hundreds of sessions waiting.</p>
+<table>
+<tr><th>Version</th><th>What changed</th><th>Effect</th></tr>
+<tr><td>12</td><td>Skips partitions the query can't need before opening them</td><td>Fewer locks</td></tr>
+<tr><td>14</td><td>Better partition skipping for <code>UPDATE</code> and <code>DELETE</code></td><td>Can mean fewer locks</td></tr>
+<tr><td>18</td><td>Slot count is configurable, 64 by default</td><td>More locks fit</td></tr>
+</table>
+<ul>
+<li><b>Version 18 alone isn't enough here.</b> 880 locks don't fit in 64 slots. You would raise <code>max_locks_per_transaction</code>, which needs a restart.</li>
+<li><b>Touching less is better.</b> Filter on the partition column and drop unused indexes.</li>
+</ul>
+<div class="note"><p><b>Not confirmed.</b> Hailey wrote that version 14 "apparently" locks only the partition a query needs, and wasn't sure himself. Version 12 should already have helped simple queries, so version 14 may not have fixed that case.</p></div>
+
+<h2>13. Saved plans. Partitions are skipped too late</h2>
+<p>A prepared statement can reuse a general plan, made before the actual values are known. With 40 partitions and <code>WHERE order_date = $1</code>, that plan has to include all 40.</p>
+<figure>
+<svg viewBox="0 0 1000 370" role="img" aria-label="A fresh plan skips partitions before locking; a saved plan locks first">
+<rect class="frame" x="2" y="2" width="996" height="366" rx="16"/>
+<rect class="pill" x="190" y="20" width="620" height="48" rx="24"/><text class="title" x="500" y="53">When unneeded partitions are skipped</text>
+<text class="" x="40" y="112">Fresh plan</text>
+<rect class="blue" x="40" y="125" width="210" height="74" rx="10"/><text class="mid" x="145" y="169">Knows the date</text>
+<path class="arrow" d="M252 162H345"/>
+<rect class="yellow" x="350" y="125" width="240" height="74" rx="10"/><text class="mid" x="470" y="169">Skip 39</text>
+<path class="arrow" d="M592 162H685"/>
+<rect class="green" x="690" y="125" width="270" height="74" rx="10"/><text class="mid" x="825" y="169">Lock 1 partition</text>
+<text class="" x="40" y="247">Saved general plan</text>
+<rect class="blue" x="40" y="260" width="210" height="74" rx="10"/><text class="mid" x="145" y="304">Date unknown</text>
+<path class="arrow" d="M252 297H345"/>
+<rect class="red" x="350" y="260" width="240" height="74" rx="10"/><text class="mid" x="470" y="304">Lock all 40</text>
+<path class="arrow" d="M592 297H685"/>
+<rect class="yellow" x="690" y="260" width="270" height="74" rx="10"/><text class="mid" x="825" y="293">Skip 39</text><text class="small mid" x="825" y="319">too late, already locked</text>
+
+</svg>
+<figcaption>Same query, 1 partition locked or 40.</figcaption>
+</figure>
+
+<ul>
+<li><b>Not fixed yet.</b> The function that takes these locks, <code>AcquireExecutorLocks</code>, goes through every table in the saved plan in versions 14 and 18, and in the development version checked on December 29, 2026.</li>
+<li><b>It doesn't always happen.</b> By default the first 5 runs get a fresh plan. After that, PostgreSQL reuses the general plan only if its estimated cost is about as good.</li>
+<li><b>Many indexes, no partitions:</b> reusing a plan helps, because only the indexes in the plan are locked.</li>
+<li><b>Partitioned table:</b> fresh plans are safer. <code>SET plan_cache_mode = force_custom_plan</code> forces them, and costs some CPU for planning each run.</li>
+</ul>
+
+<h2>14. Recap</h2>
+<ul>
+<li><b>Why:</b> one mutex makes even compatible locks wait.</li>
+<li><b>What:</b> a <code>FastPath</code> object with 8 groups × 16 slots for each transaction.</li>
+<li><b>Acquire:</b> pick the group, check for a duplicate, write to the next slot, or return <code>false</code> if full.</li>
+<li><b>Release:</b> copy the last id into the hole and shrink the count.</li>
+<li><b>In PostgreSQL:</b> indexes and partitions fill the slots quickly. Touch fewer of them, or raise the slot count on version 18.</li>
+<li><b>Still to do:</b> connect it to the lock manager and make exclusive locks check every <code>FastPath</code>.</li>
+</ul>
+</body></html>
